@@ -20,6 +20,7 @@ The logic for derived queries is more complex. We summarize the high-level ideas
     * First, we check the [durability]. For each memo, we track the minimum durability of the memo's dependencies. If the memo has durability D, and there have been no changes to an input with durability D since the last time the memo was verified, then we can consider the memo verified without any further work.
     * If the durability check is not sufficient, then we must check the dependencies individually. For this, we iterate over each dependency D and invoke the [maybe changed after](./maybe_changed_after.md) operation to check whether D has changed since the revision R.
     * If no dependency was modified:
+        * A dependency may have become less durable since revision R, without being modified. The memo then takes over the lower durability.
         * We can mark the memo as verified and return its memoized value.
 * Assuming dependencies have been modified or the memo does not contain a memoized value:
     * Then we execute the user's query function.

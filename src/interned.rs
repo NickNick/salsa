@@ -1143,7 +1143,7 @@ where
         });
 
         // Any change to an interned value results in a new ID generation.
-        VerifyResult::unchanged()
+        VerifyResult::unchanged(value.durability.load())
     }
 
     unsafe fn collect_minimum_serialized_edges(

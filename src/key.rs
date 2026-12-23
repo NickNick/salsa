@@ -59,10 +59,11 @@ impl DatabaseKeyIndex {
         &self,
         zalsa: &Zalsa,
         database_key_index: DatabaseKeyIndex,
+        durability: crate::Durability,
     ) {
         zalsa
             .lookup_ingredient(self.ingredient_index())
-            .mark_validated_output(zalsa, database_key_index, self.key_index())
+            .mark_validated_output(zalsa, database_key_index, self.key_index(), durability)
     }
 }
 

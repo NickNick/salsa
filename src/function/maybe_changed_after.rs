@@ -8,6 +8,7 @@ use crate::function::{Configuration, IngredientImpl, Reentrancy, SyncTable};
 use crate::table::memo::MemoSlot;
 use std::sync::atomic::Ordering;
 
+use crate::durability::Durability;
 use crate::key::DatabaseKeyIndex;
 use crate::zalsa::{Zalsa, ZalsaDatabase};
 use crate::zalsa_local::{QueryEdgeKind, QueryEdges, QueryOriginRef, QueryRevisions, ZalsaLocal};
@@ -24,17 +25,19 @@ pub enum VerifyResult {
     /// The inner value tracks whether the memo or any of its dependencies have an
     /// accumulated value.
     Unchanged {
+        /// The value's durability in this revision, which may be lower than when it was read.
+        durability: Durability,
         #[cfg(feature = "accumulator")]
         accumulated: InputAccumulatedValues,
     },
 }
 
 impl VerifyResult {
-    pub(crate) const fn changed_if(changed: bool) -> Self {
+    pub(crate) const fn changed_if(changed: bool, durability: Durability) -> Self {
         if changed {
             Self::changed()
         } else {
-            Self::unchanged()
+            Self::unchanged(durability)
         }
     }
 
@@ -42,8 +45,9 @@ impl VerifyResult {
         Self::Changed
     }
 
-    pub(crate) const fn unchanged() -> Self {
+    pub(crate) const fn unchanged(durability: Durability) -> Self {
         Self::Unchanged {
+            durability,
             #[cfg(feature = "accumulator")]
             accumulated: InputAccumulatedValues::Empty,
         }
@@ -51,24 +55,28 @@ impl VerifyResult {
 
     #[inline]
     #[cfg(feature = "accumulator")]
-    pub(crate) fn unchanged_with_accumulated(accumulated: InputAccumulatedValues) -> Self {
-        Self::Unchanged { accumulated }
+    pub(crate) fn unchanged_with_accumulated(
+        durability: Durability,
+        accumulated: InputAccumulatedValues,
+    ) -> Self {
+        Self::Unchanged {
+            durability,
+            accumulated,
+        }
     }
 
     #[inline]
     #[cfg(not(feature = "accumulator"))]
-    pub(crate) fn unchanged_with_accumulated() -> Self {
-        Self::unchanged()
+    pub(crate) fn unchanged_with_accumulated(durability: Durability) -> Self {
+        Self::unchanged(durability)
     }
 
     /// Returns an unchanged result that propagates accumulated values from both
     /// the memo itself and its inputs.
     #[inline]
     fn unchanged_for_memo(revisions: &QueryRevisions) -> Self {
-        #[cfg(not(feature = "accumulator"))]
-        let _ = revisions;
-
         Self::unchanged_with_accumulated(
+            revisions.durability.load(),
             #[cfg(feature = "accumulator")]
             revisions.accumulated_including_inputs(),
         )
@@ -381,7 +389,7 @@ impl MemoHeader {
         #[cfg(feature = "detailed-trace")] database_key_index: DatabaseKeyIndex,
         verified_at: Revision,
     ) -> ShallowUpdate {
-        let last_changed = zalsa.last_changed_revision(self.revisions.durability);
+        let last_changed = zalsa.last_changed_revision(self.revisions.durability.load());
         #[cfg(feature = "detailed-trace")]
         crate::tracing::trace!(
             "{database_key_index:?}: check_durability({database_key_index:#?}, last_changed={:?} <= verified_at={:?}) = {:?}",
@@ -515,7 +523,14 @@ impl MemoHeader {
 
                 let verified_at = self.verified_at.load();
 
-                let result = deep_verify_edges(
+                // Only a write to an input above the least durability lowers one.
+                let lowered = zalsa.last_changed_revision(Durability::MEDIUM) > verified_at;
+                let verify = if lowered {
+                    deep_verify_edges::<true>
+                } else {
+                    deep_verify_edges::<false>
+                };
+                let result = verify(
                     db,
                     zalsa,
                     &self.revisions,
@@ -582,16 +597,30 @@ fn maybe_changed_after_cold_cycle(
     }
 }
 
-fn deep_verify_edges(
+/// Checks each dependency of a memo for a change since `old_verified_at`.
+///
+/// A dependency can be unchanged and yet less durable than when the memo read it. The memo then
+/// takes over the lower durability, or it would skip the next write to an input of that
+/// durability. So do the tracked structs its query made and the values it specified.
+///
+/// This reaches every reader in time. A memo of durability D depends only on inputs at least as
+/// durable as D. For one of its dependencies to become less durable than D, an input at least as
+/// durable as D must have been written. From that revision on, the memo no longer passes the check
+/// of durabilities alone (`shallow_verify_memo`), so it comes here before it is read again.
+///
+/// `LOWERED` says whether an input above the lowest durability was written since
+/// `old_verified_at`. Without such a write, no dependency has become less durable.
+fn deep_verify_edges<const LOWERED: bool>(
     db: crate::database::RawDatabase,
     zalsa: &Zalsa,
-    #[allow(unused)] old_revisions: &QueryRevisions,
+    old_revisions: &QueryRevisions,
     old_verified_at: Revision,
     edges: QueryEdges<'_>,
     database_key_index: DatabaseKeyIndex,
 ) -> VerifyResult {
     #[cfg(feature = "accumulator")]
     let mut inputs = InputAccumulatedValues::Empty;
+    let mut least = Durability::MAX;
 
     // Fully tracked inputs? Iterate over the inputs and check them, one by one.
     //
@@ -603,6 +632,18 @@ fn deep_verify_edges(
         match edge.kind() {
             QueryEdgeKind::Input => {
                 let dependency_index = edge.key();
+                // The edges after this one may read a tracked struct this query created from the
+                // value, so lower those now.
+                let mut lower = |durability: Durability| {
+                    if LOWERED && durability < least {
+                        least = durability;
+                        for (identity, id) in old_revisions.tracked_struct_ids() {
+                            zalsa
+                                .lookup_ingredient(identity.ingredient_index())
+                                .lower_durability(zalsa, *id, least, old_verified_at);
+                        }
+                    }
+                };
                 let input_result = dependency_index.maybe_changed_after(db, zalsa, old_verified_at);
 
                 match input_result {
@@ -610,11 +651,15 @@ fn deep_verify_edges(
                         return VerifyResult::changed();
                     }
                     #[cfg(feature = "accumulator")]
-                    VerifyResult::Unchanged { accumulated } => {
+                    VerifyResult::Unchanged {
+                        durability,
+                        accumulated,
+                    } => {
+                        lower(durability);
                         inputs |= accumulated;
                     }
                     #[cfg(not(feature = "accumulator"))]
-                    VerifyResult::Unchanged { .. } => {}
+                    VerifyResult::Unchanged { durability } => lower(durability),
                 }
             }
             QueryEdgeKind::Output => {
@@ -635,11 +680,18 @@ fn deep_verify_edges(
                 // by this function cannot be read until this function is marked green,
                 // so even if we mark them as valid here, the function will re-execute
                 // and overwrite the contents.
-                dependency_index.mark_validated_output(zalsa, database_key_index);
+                dependency_index.mark_validated_output(zalsa, database_key_index, least);
             }
         }
     }
+
+    // Must precede `mark_as_verified`, after which other threads read the durability.
+    if LOWERED {
+        old_revisions.durability.lower_to(least);
+    }
+
     let result = VerifyResult::unchanged_with_accumulated(
+        old_revisions.durability.load(),
         #[cfg(feature = "accumulator")]
         inputs,
     );

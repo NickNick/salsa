@@ -11,3 +11,11 @@ dependencies.
 
 Typically "high durability" values are things like data read from the standard library
 or other inputs that aren't actively being edited by the end user.
+
+## Lowering a durability
+
+You can set an input to a lower durability later.
+For example, you can load every file with `Durability::HIGH`,
+and set a file with `Durability::LOW` once the user edits it.
+The tracked functions that read the input become less durable with it.
+If the value of a function stays equal, the functions that read it do not execute again.

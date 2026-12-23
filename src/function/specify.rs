@@ -1,6 +1,7 @@
 #[cfg(feature = "accumulator")]
 use crate::accumulator::accumulated_map::InputAccumulatedValues;
 use crate::active_query::CompletedQuery;
+use crate::durability::{AtomicDurability, Durability};
 use crate::function::memo::Memo;
 use crate::function::sync::{ClaimResult, Reentrancy};
 use crate::function::{Configuration, IngredientImpl};
@@ -103,7 +104,7 @@ where
         let mut completed_query = CompletedQuery {
             revisions: QueryRevisions {
                 changed_at: current_deps.changed_at,
-                durability: current_deps.durability,
+                durability: AtomicDurability::new(current_deps.durability),
                 origin_and_extra: OriginAndExtra::assigned(active_query_key),
                 #[cfg(feature = "accumulator")]
                 accumulated_inputs: Default::default(),
@@ -154,6 +155,7 @@ pub(super) fn validate_specified_value(
     executor: DatabaseKeyIndex,
     database_key_index: DatabaseKeyIndex,
     memo_slot: MemoSlot<'_>,
+    durability: Durability,
 ) {
     let Some(memo) = memo_slot.get_erased() else {
         return;
@@ -171,6 +173,7 @@ pub(super) fn validate_specified_value(
         ),
     }
 
+    header.revisions.durability.lower_to(durability);
     header.mark_as_verified(zalsa, database_key_index);
     #[cfg(feature = "accumulator")]
     header

@@ -260,7 +260,8 @@ impl MemoHeader {
         database_key_index: DatabaseKeyIndex,
     ) {
         for output in self.revisions.origin().outputs() {
-            output.mark_validated_output(zalsa, database_key_index);
+            // The memo's inputs did not change, nor did what they lowered an output to.
+            output.mark_validated_output(zalsa, database_key_index, crate::Durability::MAX);
         }
     }
 

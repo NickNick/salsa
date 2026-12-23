@@ -35,13 +35,13 @@ fn durable_to_less_durable() {
     a.set_value(&mut db).with_durability(Durability::LOW).to(11);
 
     // Here, `add3` invokes `add`, which *still* yields 33, but which
-    // is no longer of high durability. Since value didn't change, we might
-    // preserve `add3` unchanged, not noticing that it is no longer
-    // of high durability.
+    // is no longer of high durability. Since the value didn't change,
+    // `add3` is not executed again, but it must take over the lower
+    // durability.
 
     assert_eq!(add3(&db, a, b, c), 66);
 
-    // In that case, we would not get the correct result here, when
+    // Otherwise, we would not get the correct result here, when
     // 'a' changes *again*.
 
     a.set_value(&mut db).to(22);

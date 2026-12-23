@@ -110,7 +110,7 @@ impl ActiveQuery {
         revisions: &QueryRevisions,
         cycle_heads: &CycleHeads,
     ) {
-        self.durability = self.durability.min(revisions.durability);
+        self.durability = self.durability.min(revisions.durability.load());
         self.changed_at = self.changed_at.max(revisions.changed_at);
 
         #[cfg(feature = "accumulator")]
@@ -120,7 +120,7 @@ impl ActiveQuery {
         let record_input = true;
         #[cfg(not(feature = "persistence"))]
         let record_input =
-            revisions.durability != Durability::NEVER_CHANGE || !cycle_heads.is_empty();
+            revisions.durability.load() != Durability::NEVER_CHANGE || !cycle_heads.is_empty();
         #[cfg(feature = "accumulator")]
         let record_input = record_input || accumulated_inputs.is_any();
 
@@ -166,7 +166,7 @@ impl ActiveQuery {
         // this self-dependency before the new memo replaces it.
         self.input_outputs
             .insert(QueryEdge::input(self.database_key_index));
-        self.durability = self.durability.min(previous.durability);
+        self.durability = self.durability.min(previous.durability.load());
         self.changed_at = self.changed_at.max(previous.changed_at);
         self.untracked_read |= previous.is_derived_untracked();
     }
@@ -571,7 +571,7 @@ impl QueryCompletion {
         CompletedQuery {
             revisions: QueryRevisions {
                 changed_at: self.changed_at,
-                durability: self.durability,
+                durability: crate::durability::AtomicDurability::new(self.durability),
                 origin_and_extra,
                 #[cfg(feature = "accumulator")]
                 accumulated_inputs: self.accumulated_inputs,

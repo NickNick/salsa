@@ -79,9 +79,33 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// Invoked when the value `output_key` should be marked as valid in the current revision.
     /// This occurs because the value for `executor`, which generated it, was marked as valid
     /// in the current revision.
-    fn mark_validated_output(&self, zalsa: &Zalsa, executor: DatabaseKeyIndex, output_key: Id) {
-        let _ = (zalsa, executor, output_key);
+    ///
+    /// `durability` is the least of what `executor` read before writing the output. The output's
+    /// own durability is lowered to it.
+    fn mark_validated_output(
+        &self,
+        zalsa: &Zalsa,
+        executor: DatabaseKeyIndex,
+        output_key: Id,
+        durability: crate::Durability,
+    ) {
+        let _ = (zalsa, executor, output_key, durability);
         unreachable!("only tracked struct and function ingredients can have validatable outputs")
+    }
+
+    /// Lowers the durability of the tracked struct `id` to `durability`, that of an input its
+    /// creator read. Only where an input as durable as the struct was written after `verified_at`,
+    /// when the creator was last verified: without such a write nothing the struct was made from
+    /// became less durable, and the creator read this input after making it.
+    fn lower_durability(
+        &self,
+        zalsa: &Zalsa,
+        id: Id,
+        durability: crate::Durability,
+        verified_at: Revision,
+    ) {
+        let _ = (zalsa, id, durability, verified_at);
+        unreachable!("only tracked struct ingredients hold tracked structs")
     }
 
     /// Invoked when the value `stale_output` was output by `executor` in a previous

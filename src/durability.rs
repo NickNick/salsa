@@ -18,6 +18,10 @@ use crate::sync::atomic::{AtomicU8, Ordering};
 /// frequently editing. Medium or high durabilities are used for
 /// configuration, the source from library crates, or other things
 /// that are unlikely to be edited.
+///
+/// An input may become less durable later, such as a file the user
+/// opens to edit. A query reading it executes again only if its value
+/// changed, and becomes less durable with it.
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Durability(DurabilityVal);
 
@@ -142,5 +146,19 @@ impl AtomicDurability {
 
     pub(crate) fn store(&self, durability: Durability) {
         self.0.store(durability.0 as u8, Ordering::Release);
+    }
+
+    /// Lowers the stored durability to `durability` where that is lower.
+    #[inline]
+    pub(crate) fn lower_to(&self, durability: Durability) {
+        if durability < self.load() {
+            self.store(durability);
+        }
+    }
+}
+
+impl std::fmt::Debug for AtomicDurability {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.load().fmt(f)
     }
 }

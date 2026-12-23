@@ -530,11 +530,18 @@ where
         zalsa: &Zalsa,
         executor: DatabaseKeyIndex,
         output_key: crate::Id,
+        durability: crate::Durability,
     ) {
         let memo_ingredient_index = self.memo_ingredient_index(zalsa, output_key);
         let database_key_index = self.database_key_index(output_key);
         let memo_slot = self.memo_slot(zalsa, output_key, memo_ingredient_index);
-        specify::validate_specified_value(zalsa, executor, database_key_index, memo_slot);
+        specify::validate_specified_value(
+            zalsa,
+            executor,
+            database_key_index,
+            memo_slot,
+            durability,
+        );
     }
 
     fn remove_stale_output(

@@ -12,6 +12,7 @@ use crossbeam_queue::SegQueue;
 use thin_vec::ThinVec;
 use tracked_field::FieldIngredientImpl;
 
+use crate::durability::AtomicDurability;
 use crate::function::VerifyResult;
 use crate::hash::{FxHashMap, FxHashSet, FxIndexSet};
 use crate::id::{AsId, FromId};
@@ -465,7 +466,7 @@ where
     /// by the creator query prior to creating this tracked struct.
     /// If any of those inputs changes, then the creator query may
     /// create this struct with different values.
-    durability: Durability,
+    durability: AtomicDurability,
 
     /// The revision information for each field: when did this field last change.
     /// When tracked structs are re-created, this revision may be updated to the
@@ -599,7 +600,7 @@ where
                 );
 
                 *slot_fields = fields;
-                *durability = current_deps.durability;
+                *durability = AtomicDurability::new(current_deps.durability);
                 for i in 0..C::TRACKED_FIELD_INDICES.len() {
                     revisions[i].store(current_deps.changed_at);
                 }
@@ -614,7 +615,7 @@ where
         let revisions = C::new_revisions(current_deps.changed_at);
         let value = |_| Value {
             updated_at: OptionalAtomicRevision::new(Some(current_revision)),
-            durability: current_deps.durability,
+            durability: AtomicDurability::new(current_deps.durability),
             revisions,
             fields,
             memos: MemoTable::default(),
@@ -748,13 +749,8 @@ where
                 .expect("already verified that generation is not maximum");
         }
 
-        let durability = unsafe { &mut (*data_raw).durability };
-        if current_deps.durability < *durability {
-            for i in 0..C::TRACKED_FIELD_INDICES.len() {
-                revisions[i].store(current_deps.changed_at);
-            }
-        }
-        *durability = current_deps.durability;
+        // SAFETY: `durability` is atomic and never exclusively borrowed.
+        unsafe { (*data_raw).durability.store(current_deps.durability) };
         // SAFETY: `updated_at` is never exclusively borrowed, so borrowing it is sound
         // release the lock
         let swapped_out = unsafe { (*data_raw).updated_at.swap(Some(zalsa.current_revision())) };
@@ -875,7 +871,7 @@ where
         let field_ingredient_index = ingredient_index.successor(relative_tracked_index);
         zalsa_local.report_tracked_read_simple(
             DatabaseKeyIndex::new(field_ingredient_index, id),
-            value.durability,
+            value.durability.load(),
             value.revisions[relative_tracked_index].load(),
         );
         value.fields()
@@ -1007,6 +1003,20 @@ where
         _seen: &mut FxHashSet<DatabaseKeyIndex>,
     ) {
         panic!("nothing should ever depend on a tracked struct directly")
+    }
+
+    fn lower_durability(
+        &self,
+        zalsa: &Zalsa,
+        id: Id,
+        durability: Durability,
+        verified_at: Revision,
+    ) {
+        // SAFETY: `durability` is atomic and never exclusively borrowed.
+        let held = unsafe { &(*Self::data_raw(zalsa.table(), id)).durability };
+        if zalsa.last_changed_revision(held.load()) > verified_at {
+            held.lower_to(durability);
+        }
     }
 
     fn remove_stale_output(
@@ -1320,6 +1330,7 @@ mod persistence {
     use serde::{Deserialize, de};
 
     use super::{Configuration, IngredientImpl, Value};
+    use crate::durability::AtomicDurability;
     use crate::plumbing::Ingredient;
     use crate::revision::OptionalAtomicRevision;
     use crate::table::Table;
@@ -1365,7 +1376,7 @@ mod persistence {
                 memos: _,
             } = self;
 
-            value.serialize_field("durability", &durability)?;
+            value.serialize_field("durability", &durability.load())?;
             value.serialize_field("updated_at", &updated_at)?;
             value.serialize_field("revisions", &revisions)?;
             value.serialize_field("fields", &SerializeFields(self))?;
@@ -1432,7 +1443,7 @@ mod persistence {
 
                 let value = Value::<C> {
                     updated_at: value.updated_at,
-                    durability: value.durability,
+                    durability: AtomicDurability::new(value.durability),
                     revisions: value.revisions,
                     fields: value.fields.0,
                     memos: MemoTable::default(),
